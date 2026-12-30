@@ -15,6 +15,7 @@ if errorlevel 1 (
 
 set "ROOT=%~dp0.."
 set "SRC_DLL=%ROOT%\build\PhoneCamSource.dll"
+if not exist "%SRC_DLL%" set "SRC_DLL=%ROOT%\PhoneCamSource.dll"
 set "INSTALL_DIR=%ProgramFiles%\PhoneCamPro"
 set "DST_DLL=%INSTALL_DIR%\PhoneCamSource.dll"
 set "SHM_DIR=C:\ProgramData\PhoneCamPro"
