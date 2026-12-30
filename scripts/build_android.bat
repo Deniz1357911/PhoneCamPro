@@ -12,11 +12,12 @@ set "ANDROID_DIR=%ROOT%\android"
 if not defined JAVA_HOME (
     if exist "C:\Program Files\Java\jdk-17" set "JAVA_HOME=C:\Program Files\Java\jdk-17"
 )
+set "GRADLE_OPTS=-Djavax.net.ssl.trustStoreType=Windows-ROOT"
 
 :: Gradle otomatik bul
 set "GRADLE_BIN="
-if exist "D:\gradle-8.10.2-bin\gradle-8.10.2\bin\gradle.bat" set "GRADLE_BIN=D:\gradle-8.10.2-bin\gradle-8.10.2\bin\gradle.bat"
-if exist "D:\gradle-8.10.2-bin\bin\gradle.bat" set "GRADLE_BIN=D:\gradle-8.10.2-bin\bin\gradle.bat"
+for /f "delims=" %%G in ('dir /b /s "%USERPROFILE%\.gradle\wrapper\dists\gradle-8.10.2*\gradle.bat" 2^>nul') do set "GRADLE_BIN=%%G"
+if "%GRADLE_BIN%"=="" if exist "D:\gradle-8.10.2-bin\gradle-8.10.2\bin\gradle.bat" set "GRADLE_BIN=D:\gradle-8.10.2-bin\gradle-8.10.2\bin\gradle.bat"
 if "%GRADLE_BIN%"=="" (
     where gradle >nul 2>&1
     if not errorlevel 1 set "GRADLE_BIN=gradle"
