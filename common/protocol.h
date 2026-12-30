@@ -35,6 +35,7 @@ enum PacketType : uint8_t {
     PKT_CAMERA_CTRL  = 5, // PC -> Phone: zoom, exposure, focus, torch, rotation
     PKT_PING         = 6, // Heartbeat / RTT measurement
     PKT_PONG         = 7,
+    PKT_ORIENTATION  = 8, // Phone -> PC: live rotationDeg (uint16_t: 0, 90, 180, 270) without restarting encoder
 };
 
 // Frame flags

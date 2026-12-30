@@ -25,6 +25,7 @@ object Protocol {
     const val PKT_CAMERA_CTRL: Byte = 5
     const val PKT_PING: Byte = 6
     const val PKT_PONG: Byte = 7
+    const val PKT_ORIENTATION: Byte = 8
 
     const val FRAME_FLAG_KEYFRAME: Short = 1
     const val FRAME_FLAG_CONFIG: Short = 2

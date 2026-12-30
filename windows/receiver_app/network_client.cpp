@@ -16,10 +16,11 @@ NetworkClient::~NetworkClient() {
     WSACleanup();
 }
 
-void NetworkClient::SetCallbacks(VideoPacketCallback onVideo, HelloCallback onHello, StatusCallback onStatus) {
-    m_onVideo  = std::move(onVideo);
-    m_onHello  = std::move(onHello);
-    m_onStatus = std::move(onStatus);
+void NetworkClient::SetCallbacks(VideoPacketCallback onVideo, HelloCallback onHello, StatusCallback onStatus, OrientationCallback onOrientation) {
+    m_onVideo       = std::move(onVideo);
+    m_onHello       = std::move(onHello);
+    m_onStatus      = std::move(onStatus);
+    m_onOrientation = std::move(onOrientation);
 }
 
 std::wstring NetworkClient::FindAdbPath() {
@@ -371,6 +372,10 @@ void NetworkClient::ReceiveLoop(SOCKET sock, std::string endpoint, bool isUsb) {
             if (m_onVideo) {
                 m_onVideo(hdr, payloadBuf.data());
             }
+        } else if (hdr.type == PKT_ORIENTATION && hdr.payloadSize >= sizeof(uint16_t)) {
+            uint16_t rotDeg = 0;
+            std::memcpy(&rotDeg, payloadBuf.data(), sizeof(uint16_t));
+            if (m_onOrientation) m_onOrientation(rotDeg);
         } else if (hdr.type == PKT_PING) {
             SendPacket(PKT_PONG, 0, 0, nullptr, 0);
         }

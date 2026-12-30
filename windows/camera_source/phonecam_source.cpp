@@ -6,6 +6,7 @@
 namespace phonecam {
 
 // Supported capture modes exposed to Windows Camera / Discord / Chrome / OBS / Zoom
+// Includes both Landscape (16:9) and Portrait (9:16) modes
 static constexpr VideoFormatSpec kSupportedFormats[] = {
     { 1920, 1080, 120, 1 },
     { 1920, 1080,  60, 1 },
@@ -13,6 +14,12 @@ static constexpr VideoFormatSpec kSupportedFormats[] = {
     { 3840, 2160,  30, 1 },
     { 1280,  720,  60, 1 },
     { 1280,  720,  30, 1 },
+    { 1080, 1920, 120, 1 },
+    { 1080, 1920,  60, 1 },
+    { 1080, 1920,  30, 1 },
+    { 2160, 3840,  30, 1 },
+    {  720, 1280,  60, 1 },
+    {  720, 1280,  30, 1 },
 };
 
 // ============================================================================
@@ -365,17 +372,44 @@ void PhoneCamMediaStream::ScaleNV12(
     const uint8_t* src, uint32_t srcW, uint32_t srcH,
     uint8_t* dst, uint32_t dstW, uint32_t dstH)
 {
-    // Fast fixed-point nearest-neighbor NV12 scaling (handles any 4K <-> 1080p <-> 720p aspect cleanly)
-    const uint32_t stepX = (srcW << 16) / dstW;
-    const uint32_t stepY = (srcH << 16) / dstH;
+    // Aspect-ratio preserving NV12 scaler (letterbox / pillarbox with clean black bars so
+    // vertical 9:16 video is NEVER stretched in landscape 16:9 apps like Discord/Zoom)
+    const uint64_t lhs = static_cast<uint64_t>(srcW) * dstH;
+    const uint64_t rhs = static_cast<uint64_t>(dstW) * srcH;
+
+    uint32_t fitW = dstW;
+    uint32_t fitH = dstH;
+    if (lhs > rhs) {
+        // Source is wider -> letterbox top/bottom
+        fitW = dstW;
+        fitH = static_cast<uint32_t>((static_cast<uint64_t>(dstW) * srcH) / srcW);
+    } else if (lhs < rhs) {
+        // Source is taller (e.g. portrait 1080x1920 in landscape 1920x1080) -> pillarbox left/right
+        fitH = dstH;
+        fitW = static_cast<uint32_t>((static_cast<uint64_t>(dstH) * srcW) / srcH);
+    }
+    // Keep even dimensions for NV12 4:2:0 alignment
+    fitW = std::max(2u, fitW & ~1u);
+    fitH = std::max(2u, fitH & ~1u);
+    const uint32_t offX = ((dstW - fitW) / 2u) & ~1u;
+    const uint32_t offY = ((dstH - fitH) / 2u) & ~1u;
+
+    // Clear background to NV12 black (Y=16, UV=128) only when letterboxing/pillarboxing
+    if (fitW != dstW || fitH != dstH) {
+        std::memset(dst, 16, static_cast<size_t>(dstW) * dstH);
+        std::memset(dst + static_cast<size_t>(dstW) * dstH, 128, static_cast<size_t>(dstW) * (dstH / 2));
+    }
+
+    const uint32_t stepX = (srcW << 16) / fitW;
+    const uint32_t stepY = (srcH << 16) / fitH;
 
     // Y plane
-    for (uint32_t y = 0; y < dstH; ++y) {
+    for (uint32_t y = 0; y < fitH; ++y) {
         const uint32_t sy = (y * stepY) >> 16;
         const uint8_t* sRow = src + static_cast<size_t>(sy) * srcW;
-        uint8_t* dRow = dst + static_cast<size_t>(y) * dstW;
+        uint8_t* dRow = dst + static_cast<size_t>(offY + y) * dstW + offX;
         uint32_t sxFixed = 0;
-        for (uint32_t x = 0; x < dstW; ++x) {
+        for (uint32_t x = 0; x < fitW; ++x) {
             dRow[x] = sRow[sxFixed >> 16];
             sxFixed += stepX;
         }
@@ -386,18 +420,20 @@ void PhoneCamMediaStream::ScaleNV12(
     uint8_t* dstUv       = dst + static_cast<size_t>(dstW) * dstH;
     const uint32_t srcUvW = srcW / 2;
     const uint32_t srcUvH = srcH / 2;
-    const uint32_t dstUvW = dstW / 2;
-    const uint32_t dstUvH = dstH / 2;
+    const uint32_t fitUvW = fitW / 2;
+    const uint32_t fitUvH = fitH / 2;
+    const uint32_t offUvX = offX / 2;
+    const uint32_t offUvY = offY / 2;
 
-    const uint32_t uvStepX = (srcUvW << 16) / dstUvW;
-    const uint32_t uvStepY = (srcUvH << 16) / dstUvH;
+    const uint32_t uvStepX = (srcUvW << 16) / fitUvW;
+    const uint32_t uvStepY = (srcUvH << 16) / fitUvH;
 
-    for (uint32_t y = 0; y < dstUvH; ++y) {
+    for (uint32_t y = 0; y < fitUvH; ++y) {
         const uint32_t sy = (y * uvStepY) >> 16;
         const uint16_t* sRow = reinterpret_cast<const uint16_t*>(srcUv + static_cast<size_t>(sy) * srcW);
-        uint16_t* dRow       = reinterpret_cast<uint16_t*>(dstUv + static_cast<size_t>(y) * dstW);
+        uint16_t* dRow       = reinterpret_cast<uint16_t*>(dstUv + static_cast<size_t>(offUvY + y) * dstW) + offUvX;
         uint32_t sxFixed = 0;
-        for (uint32_t x = 0; x < dstUvW; ++x) {
+        for (uint32_t x = 0; x < fitUvW; ++x) {
             dRow[x] = sRow[sxFixed >> 16];
             sxFixed += uvStepX;
         }

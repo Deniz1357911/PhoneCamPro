@@ -61,6 +61,8 @@ enum ControlIds {
     ID_BTN_APPLY_CFG   = 1013,
     ID_BTN_REQ_IDR     = 1014,
     ID_BTN_TEST_SIGNAL = 1015,
+    ID_COMBO_ORIENT    = 1016,
+    ID_CHK_MIRROR      = 1017,
 };
 
 struct ModePreset {
@@ -95,6 +97,129 @@ std::wstring Utf8ToWide(const std::string& s) {
     std::wstring out(len, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
+}
+
+// Fast NV12 rotation (0/90/180/270 deg clockwise) + optional horizontal mirror
+void TransformNV12(
+    const uint8_t* srcY, uint32_t srcYStride,
+    const uint8_t* srcUV, uint32_t srcUVStride,
+    uint32_t srcW, uint32_t srcH,
+    uint16_t rotDeg, bool mirror,
+    std::vector<uint8_t>& outBuf,
+    uint32_t& outW, uint32_t& outH)
+{
+    rotDeg = static_cast<uint16_t>((rotDeg / 90u) * 90u) % 360u;
+    const bool swapDim = (rotDeg == 90u || rotDeg == 270u);
+    outW = swapDim ? srcH : srcW;
+    outH = swapDim ? srcW : srcH;
+
+    const size_t ySize  = static_cast<size_t>(outW) * outH;
+    const size_t uvSize = static_cast<size_t>(outW) * (outH / 2u);
+    outBuf.resize(ySize + uvSize);
+
+    uint8_t* dstY  = outBuf.data();
+    uint8_t* dstUV = dstY + ySize;
+
+    // 1. Y plane
+    if (rotDeg == 0u) {
+        for (uint32_t y = 0; y < srcH; ++y) {
+            const uint8_t* sRow = srcY + static_cast<size_t>(y) * srcYStride;
+            uint8_t* dRow = dstY + static_cast<size_t>(y) * outW;
+            if (!mirror) {
+                std::memcpy(dRow, sRow, srcW);
+            } else {
+                for (uint32_t x = 0; x < srcW; ++x) dRow[outW - 1u - x] = sRow[x];
+            }
+        }
+    } else if (rotDeg == 180u) {
+        for (uint32_t y = 0; y < srcH; ++y) {
+            const uint8_t* sRow = srcY + static_cast<size_t>(y) * srcYStride;
+            uint8_t* dRow = dstY + static_cast<size_t>(outH - 1u - y) * outW;
+            if (!mirror) {
+                for (uint32_t x = 0; x < srcW; ++x) dRow[outW - 1u - x] = sRow[x];
+            } else {
+                std::memcpy(dRow, sRow, srcW);
+            }
+        }
+    } else if (rotDeg == 90u) {
+        // 90 deg CW: (x, y) -> (srcH - 1 - y, x)  [cache-tiled 16x16]
+        constexpr uint32_t TILE = 16;
+        for (uint32_t by = 0; by < srcH; by += TILE) {
+            const uint32_t yEnd = std::min(by + TILE, srcH);
+            for (uint32_t bx = 0; bx < srcW; bx += TILE) {
+                const uint32_t xEnd = std::min(bx + TILE, srcW);
+                for (uint32_t y = by; y < yEnd; ++y) {
+                    const uint8_t* sRow = srcY + static_cast<size_t>(y) * srcYStride;
+                    const uint32_t dx = mirror ? y : (outW - 1u - y);
+                    for (uint32_t x = bx; x < xEnd; ++x) {
+                        dstY[static_cast<size_t>(x) * outW + dx] = sRow[x];
+                    }
+                }
+            }
+        }
+    } else {
+        // 270 deg CW (90 CCW): (x, y) -> (y, srcW - 1 - x)
+        constexpr uint32_t TILE = 16;
+        for (uint32_t by = 0; by < srcH; by += TILE) {
+            const uint32_t yEnd = std::min(by + TILE, srcH);
+            for (uint32_t bx = 0; bx < srcW; bx += TILE) {
+                const uint32_t xEnd = std::min(bx + TILE, srcW);
+                for (uint32_t y = by; y < yEnd; ++y) {
+                    const uint8_t* sRow = srcY + static_cast<size_t>(y) * srcYStride;
+                    const uint32_t dx = mirror ? (outW - 1u - y) : y;
+                    for (uint32_t x = bx; x < xEnd; ++x) {
+                        dstY[static_cast<size_t>(outH - 1u - x) * outW + dx] = sRow[x];
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. UV plane (interleaved uint16_t U,V pairs: srcW/2 x srcH/2 -> outW/2 x outH/2)
+    const uint32_t sUvW = srcW / 2u;
+    const uint32_t sUvH = srcH / 2u;
+    const uint32_t dUvW = outW / 2u;
+    const uint32_t dUvH = outH / 2u;
+
+    if (rotDeg == 0u) {
+        for (uint32_t y = 0; y < sUvH; ++y) {
+            const uint16_t* sRow = reinterpret_cast<const uint16_t*>(srcUV + static_cast<size_t>(y) * srcUVStride);
+            uint16_t* dRow = reinterpret_cast<uint16_t*>(dstUV + static_cast<size_t>(y) * outW);
+            if (!mirror) {
+                std::memcpy(dRow, sRow, outW);
+            } else {
+                for (uint32_t x = 0; x < sUvW; ++x) dRow[dUvW - 1u - x] = sRow[x];
+            }
+        }
+    } else if (rotDeg == 180u) {
+        for (uint32_t y = 0; y < sUvH; ++y) {
+            const uint16_t* sRow = reinterpret_cast<const uint16_t*>(srcUV + static_cast<size_t>(y) * srcUVStride);
+            uint16_t* dRow = reinterpret_cast<uint16_t*>(dstUV + static_cast<size_t>(dUvH - 1u - y) * outW);
+            if (!mirror) {
+                for (uint32_t x = 0; x < sUvW; ++x) dRow[dUvW - 1u - x] = sRow[x];
+            } else {
+                std::memcpy(dRow, sRow, outW);
+            }
+        }
+    } else if (rotDeg == 90u) {
+        for (uint32_t y = 0; y < sUvH; ++y) {
+            const uint16_t* sRow = reinterpret_cast<const uint16_t*>(srcUV + static_cast<size_t>(y) * srcUVStride);
+            const uint32_t dx = mirror ? y : (dUvW - 1u - y);
+            for (uint32_t x = 0; x < sUvW; ++x) {
+                uint16_t* dRow = reinterpret_cast<uint16_t*>(dstUV + static_cast<size_t>(x) * outW);
+                dRow[dx] = sRow[x];
+            }
+        }
+    } else {
+        for (uint32_t y = 0; y < sUvH; ++y) {
+            const uint16_t* sRow = reinterpret_cast<const uint16_t*>(srcUV + static_cast<size_t>(y) * srcUVStride);
+            const uint32_t dx = mirror ? (dUvW - 1u - y) : y;
+            for (uint32_t x = 0; x < sUvW; ++x) {
+                uint16_t* dRow = reinterpret_cast<uint16_t*>(dstUV + static_cast<size_t>(dUvH - 1u - x) * outW);
+                dRow[dx] = sRow[x];
+            }
+        }
+    }
 }
 
 class PhoneCamApp {
@@ -140,7 +265,7 @@ public:
         m_hwnd = CreateWindowExW(
             0, wc.lpszClassName, L"PhoneCamPro — Yüksek Hızlı Sistem Kamerası (1080p120 / 4K30)",
             WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1340, 790,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1340, 840,
             nullptr, nullptr, hInst, this);
         if (!m_hwnd) return false;
 
@@ -157,7 +282,8 @@ public:
         m_net.SetCallbacks(
             [this](const PacketHeader& hdr, const uint8_t* data) { OnVideoPacket(hdr, data); },
             [this](const HelloPayload& hello) { OnHelloPacket(hello); },
-            [this](bool connected, const std::wstring& msg) { OnNetworkStatus(connected, msg); }
+            [this](bool connected, const std::wstring& msg) { OnNetworkStatus(connected, msg); },
+            [this](uint16_t rotDeg) { m_phoneRotationDeg.store(rotDeg % 360u, std::memory_order_relaxed); }
         );
         m_net.StartDiscovery();
 
@@ -360,11 +486,26 @@ private:
         SendMessageW(m_comboLens, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Arka Telefoto"));
         SendMessageW(m_comboLens, CB_SETCURSEL, 0, 0);
 
+        m_lblOrient = AddLabel(L"Yön / Döndürme Kilidi:");
+        m_comboOrient = AddCombo(ID_COMBO_ORIENT);
+        SendMessageW(m_comboOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Otomatik (Telefondan)"));
+        SendMessageW(m_comboOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dikey Kilitli (90°)"));
+        SendMessageW(m_comboOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Dikey Ters Kilitli (270°)"));
+        SendMessageW(m_comboOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Yatay Kilitli (0°)"));
+        SendMessageW(m_comboOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Yatay Ters Kilitli (180°)"));
+        SendMessageW(m_comboOrient, CB_SETCURSEL, 0, 0);
+
         m_chkTorch = CreateWindowExW(0, L"BUTTON", L"Flaş / Işık Açık",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 0, 0, 200, 26, m_hwnd,
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 0, 0, 180, 26, m_hwnd,
             reinterpret_cast<HMENU>(ID_CHK_TORCH), m_hInst, nullptr);
         SendMessageW(m_chkTorch, WM_SETFONT, reinterpret_cast<WPARAM>(m_uiFont), TRUE);
         SetWindowTheme(m_chkTorch, L"", L"");
+
+        m_chkMirror = CreateWindowExW(0, L"BUTTON", L"Ayna (Yatay Çevir)",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 0, 0, 180, 26, m_hwnd,
+            reinterpret_cast<HMENU>(ID_CHK_MIRROR), m_hInst, nullptr);
+        SendMessageW(m_chkMirror, WM_SETFONT, reinterpret_cast<WPARAM>(m_uiFont), TRUE);
+        SetWindowTheme(m_chkMirror, L"", L"");
 
         m_btnApplyCfg   = AddButton(L"Ayarları Uygula", ID_BTN_APPLY_CFG);
         m_btnReqIdr     = AddButton(L"Kare Tazele (IDR)", ID_BTN_REQ_IDR);
@@ -427,7 +568,12 @@ private:
 
         place(m_lblLens, 22, 2);
         place(m_comboLens, 28, 8);
-        place(m_chkTorch, 24, 10);
+        place(m_lblOrient, 22, 2);
+        place(m_comboOrient, 28, 8);
+
+        MoveWindow(m_chkTorch, x, y, halfW, 24, TRUE);
+        MoveWindow(m_chkMirror, x + halfW + 8, y, halfW, 24, TRUE);
+        y += 24 + 10;
 
         MoveWindow(m_btnApplyCfg, x, y, halfW, 34, TRUE);
         MoveWindow(m_btnReqIdr, x + halfW + 8, y, halfW, 34, TRUE);
@@ -598,6 +744,19 @@ private:
             break;
         }
 
+        case ID_COMBO_ORIENT:
+            if (notify == CBN_SELCHANGE) {
+                int sel = static_cast<int>(SendMessageW(m_comboOrient, CB_GETCURSEL, 0, 0));
+                m_orientMode.store(sel, std::memory_order_relaxed);
+            }
+            break;
+
+        case ID_CHK_MIRROR: {
+            bool on = (SendMessageW(m_chkMirror, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            m_mirrorEnabled.store(on, std::memory_order_relaxed);
+            break;
+        }
+
         case ID_BTN_APPLY_CFG:
         case ID_CHK_TORCH:
             ApplySelectedConfig();
@@ -624,11 +783,23 @@ private:
         m_activeWidth  = hello.activeConfig.width;
         m_activeHeight = hello.activeConfig.height;
         m_activeFps    = std::max<uint32_t>(1u, hello.activeConfig.fps);
+        m_phoneRotationDeg.store(hello.activeConfig.rotationDeg % 360u, std::memory_order_relaxed);
         m_decoderNeedsReset = true;
 
         std::wstring dev = Utf8ToWide(hello.deviceName);
         SetStatusText(L"Bağlandı: " + dev + L" (" + std::to_wstring(m_activeWidth) + L"x" +
                       std::to_wstring(m_activeHeight) + L" @ " + std::to_wstring(m_activeFps) + L" FPS)");
+    }
+
+    uint16_t ResolveActiveRotationDeg() const {
+        int mode = m_orientMode.load(std::memory_order_relaxed);
+        switch (mode) {
+        case 1: return 90;
+        case 2: return 270;
+        case 3: return 0;
+        case 4: return 180;
+        default: return m_phoneRotationDeg.load(std::memory_order_relaxed);
+        }
     }
 
     void OnVideoPacket(const PacketHeader& hdr, const uint8_t* data) {
@@ -650,17 +821,35 @@ private:
         m_decoder.DecodeFrame(data, hdr.payloadSize, pts100ns, isKey,
             [this](const DecodedNV12Frame& frame) {
                 if (frame.width > 0 && frame.height > 0) {
-                    m_decodedWidth.store(frame.width, std::memory_order_relaxed);
-                    m_decodedHeight.store(frame.height, std::memory_order_relaxed);
-                    m_shmWriter.PublishNV12(
-                        frame.yPlane, frame.yStride,
-                        frame.uvPlane, frame.uvStride,
-                        frame.width, frame.height,
-                        m_activeFps, frame.timestamp100ns);
-                    m_preview.SubmitNV12(
-                        frame.yPlane, frame.yStride,
-                        frame.uvPlane, frame.uvStride,
-                        frame.width, frame.height);
+                    const uint16_t rotDeg = ResolveActiveRotationDeg();
+                    const bool mirror = m_mirrorEnabled.load(std::memory_order_relaxed);
+
+                    if (rotDeg == 0u && !mirror) {
+                        m_decodedWidth.store(frame.width, std::memory_order_relaxed);
+                        m_decodedHeight.store(frame.height, std::memory_order_relaxed);
+                        m_shmWriter.PublishNV12(
+                            frame.yPlane, frame.yStride,
+                            frame.uvPlane, frame.uvStride,
+                            frame.width, frame.height,
+                            m_activeFps, frame.timestamp100ns);
+                        m_preview.SubmitNV12(
+                            frame.yPlane, frame.yStride,
+                            frame.uvPlane, frame.uvStride,
+                            frame.width, frame.height);
+                    } else {
+                        uint32_t outW = 0, outH = 0;
+                        TransformNV12(
+                            frame.yPlane, frame.yStride,
+                            frame.uvPlane, frame.uvStride,
+                            frame.width, frame.height,
+                            rotDeg, mirror, m_rotScratch, outW, outH);
+                        const uint8_t* outY  = m_rotScratch.data();
+                        const uint8_t* outUV = outY + static_cast<size_t>(outW) * outH;
+                        m_decodedWidth.store(outW, std::memory_order_relaxed);
+                        m_decodedHeight.store(outH, std::memory_order_relaxed);
+                        m_shmWriter.PublishNV12(outY, outW, outUV, outW, outW, outH, m_activeFps, frame.timestamp100ns);
+                        m_preview.SubmitNV12(outY, outW, outUV, outW, outW, outH);
+                    }
                 }
             });
     }
@@ -827,7 +1016,8 @@ private:
     HWND m_comboDiscover = nullptr, m_lblIp = nullptr, m_editIp = nullptr, m_btnConnectLan = nullptr;
     HWND m_secVideo = nullptr, m_lblMode = nullptr, m_comboMode = nullptr;
     HWND m_lblCodec = nullptr, m_comboCodec = nullptr, m_comboBitrate = nullptr;
-    HWND m_lblLens = nullptr, m_comboLens = nullptr, m_chkTorch = nullptr;
+    HWND m_lblLens = nullptr, m_comboLens = nullptr, m_lblOrient = nullptr, m_comboOrient = nullptr;
+    HWND m_chkTorch = nullptr, m_chkMirror = nullptr;
     HWND m_btnApplyCfg = nullptr, m_btnReqIdr = nullptr, m_btnTestSignal = nullptr;
 
     ComPtr<ID3D11Device> m_decodeD3dDevice;
@@ -846,6 +1036,10 @@ private:
     bool           m_decoderNeedsReset = true;
     std::atomic<uint32_t> m_decodedWidth{ 0 };
     std::atomic<uint32_t> m_decodedHeight{ 0 };
+    std::atomic<uint16_t> m_phoneRotationDeg{ 0 };
+    std::atomic<int>      m_orientMode{ 0 }; // 0=Auto, 1=90(Portrait), 2=270(PortraitRev), 3=0(Land), 4=180(LandRev)
+    std::atomic<bool>     m_mirrorEnabled{ false };
+    std::vector<uint8_t>  m_rotScratch;
 
     std::mutex   m_statusMutex;
     std::wstring m_lastStatusMsg;

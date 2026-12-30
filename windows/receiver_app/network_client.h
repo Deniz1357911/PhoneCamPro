@@ -49,6 +49,7 @@ public:
     using VideoPacketCallback = std::function<void(const PacketHeader&, const uint8_t* payload)>;
     using HelloCallback       = std::function<void(const HelloPayload&)>;
     using StatusCallback      = std::function<void(bool connected, const std::wstring& message)>;
+    using OrientationCallback = std::function<void(uint16_t rotationDeg)>;
 
     NetworkClient();
     ~NetworkClient();
@@ -56,7 +57,7 @@ public:
     NetworkClient(const NetworkClient&) = delete;
     NetworkClient& operator=(const NetworkClient&) = delete;
 
-    void SetCallbacks(VideoPacketCallback onVideo, HelloCallback onHello, StatusCallback onStatus);
+    void SetCallbacks(VideoPacketCallback onVideo, HelloCallback onHello, StatusCallback onStatus, OrientationCallback onOrientation = nullptr);
 
     // UDP LAN discovery (port 55556)
     void StartDiscovery();
@@ -100,6 +101,7 @@ private:
     VideoPacketCallback m_onVideo;
     HelloCallback       m_onHello;
     StatusCallback      m_onStatus;
+    OrientationCallback m_onOrientation;
 
     std::mutex  m_statsMutex;
     StreamStats m_stats;

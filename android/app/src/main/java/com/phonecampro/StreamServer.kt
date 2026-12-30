@@ -43,6 +43,21 @@ class StreamServer(
         }
     }
 
+    fun sendOrientation(rotationDeg: Int) {
+        val norm = ((rotationDeg % 360) + 360) % 360
+        activeConfig = activeConfig.copy(rotationDeg = norm)
+        if (!isClientConnected()) return
+        val payload = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(norm.toShort()).array()
+        val hdr = Protocol.buildHeader(
+            type = Protocol.PKT_ORIENTATION,
+            codec = activeConfig.codec,
+            flags = 0,
+            payloadSize = payload.size,
+            timestampUs = System.nanoTime() / 1000L
+        )
+        sendQueue.offer(QueuedFrame(hdr, payload))
+    }
+
     fun start(port: Int = Protocol.DEFAULT_STREAM_PORT) {
         if (!running.compareAndSet(false, true)) return
         acceptThread = Thread({

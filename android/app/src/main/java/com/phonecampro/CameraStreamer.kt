@@ -46,6 +46,14 @@ class CameraStreamer(
 
     private var isHighSpeedMode = false
     private var currentCameraId: String = "0"
+    @Volatile private var currentSensorOrientation: Int = 90
+    @Volatile private var currentIsFront: Boolean = false
+
+    fun getSensorOrientationAndFacing(): Pair<Int, Boolean> =
+        currentSensorOrientation to currentIsFront
+
+    fun getActiveWidthHeight(): Pair<Int, Int> =
+        activeConfig.width to activeConfig.height
 
     fun startThread() {
         if (bgThread == null) {
@@ -97,6 +105,8 @@ class CameraStreamer(
 
             try {
                 val chars = cameraManager.getCameraCharacteristics(cameraId)
+                currentSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                currentIsFront = (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT)
                 val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     ?: throw IllegalStateException("StreamConfigurationMap alınamadı")
 
