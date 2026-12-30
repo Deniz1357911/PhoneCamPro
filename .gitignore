@@ -1,0 +1,20 @@
+# Windows build intermediates
+build/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.user
+*.suo
+.vs/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.keystore
+*.jks
