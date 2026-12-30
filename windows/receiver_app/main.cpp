@@ -617,12 +617,16 @@ private:
     }
 
     void RunRegisterScript() {
-        // Stop local camera first so DLL isn't locked if upgrading
-        bool wasRunning = m_camHost.IsRunning();
-        if (wasRunning) m_camHost.Stop();
+        // Stop local session camera first so DLL isn't locked if upgrading
+        if (m_camHost.IsRunning()) m_camHost.Stop();
 
         wchar_t exePath[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+
+        wchar_t nameBuf[128] = {};
+        GetWindowTextW(m_editCamName, nameBuf, 128);
+        std::wstring camName = (wcslen(nameBuf) > 0) ? nameBuf : L"HD Pro USB Camera";
+        std::wstring params = L"--register-driver \"" + camName + L"\"";
 
         SHELLEXECUTEINFOW sei{};
         sei.cbSize = sizeof(sei);
@@ -630,7 +634,7 @@ private:
         sei.hwnd   = m_hwnd;
         sei.lpVerb = L"runas";
         sei.lpFile = exePath;
-        sei.lpParameters = L"--register-driver";
+        sei.lpParameters = params.c_str();
         sei.nShow  = SW_HIDE;
 
         if (!ShellExecuteExW(&sei)) {
@@ -643,16 +647,16 @@ private:
             return;
         }
 
-        SetStatusText(L"Sistem kamerası kaydediliyor...");
+        SetStatusText(L"Sistem geneli kamera (tüm tarayıcılar için AllUsers) kaydediliyor...");
         if (sei.hProcess) {
-            WaitForSingleObject(sei.hProcess, 15000);
+            WaitForSingleObject(sei.hProcess, 20000);
             DWORD exitCode = 1;
             GetExitCodeProcess(sei.hProcess, &exitCode);
             CloseHandle(sei.hProcess);
 
             if (exitCode == 0 && SystemCameraHost::IsSourceDllRegistered()) {
-                SetStatusText(L"Sistem kamerası başarıyla kaydedildi! Kamera başlatılıyor...");
                 ToggleCamera();
+                SetStatusText(L"Sistem geneli kamera kaydedildi! Google Meet / tarayıcı sekmesini yenileyip kamerayı seçebilirsiniz.");
                 return;
             }
         }
@@ -1081,7 +1085,10 @@ static void RunHiddenProcess(const std::wstring& cmdLine) {
     }
 }
 
-static int PerformElevatedDriverRegistration() {
+static int PerformElevatedDriverRegistration(const std::wstring& friendlyName) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    MFStartup(MF_VERSION);
+
     wchar_t exePath[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     std::wstring dir(exePath);
@@ -1094,8 +1101,13 @@ static int PerformElevatedDriverRegistration() {
     }
     if (GetFileAttributesW(srcDll.c_str()) == INVALID_FILE_ATTRIBUTES) {
         MessageBoxW(nullptr, L"PhoneCamSource.dll bulunamadı!", L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        MFShutdown(); CoUninitialize();
         return 1;
     }
+
+    // Remove existing system camera first so FrameServer releases PhoneCamSource.dll before overwriting
+    SystemCameraHost::RemoveSystemWideCamera();
+    Sleep(300);
 
     wchar_t progFiles[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"ProgramFiles", progFiles, MAX_PATH) == 0) {
@@ -1109,12 +1121,13 @@ static int PerformElevatedDriverRegistration() {
     if (!CopyFileW(srcDll.c_str(), dstDll.c_str(), FALSE)) {
         DWORD err = GetLastError();
         std::wstring msg = L"PhoneCamSource.dll kopyalanamadı (Hata: " + std::to_wstring(err) +
-                           L"). Kamera başka bir uygulama tarafından kullanılıyorsa kapatıp tekrar deneyin.";
+                           L"). Tarayıcı veya başka bir uygulama kamerayı kullanıyorsa kapatıp tekrar deneyin.";
         MessageBoxW(nullptr, msg.c_str(), L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        MFShutdown(); CoUninitialize();
         return 2;
     }
 
-    // Grant permissions using language-independent Windows SIDs (works on Turkish/English/all Windows locales):
+    // Grant permissions using language-independent Windows SIDs:
     // *S-1-5-19 = LOCAL SERVICE (FrameServer), *S-1-15-2-1 = ALL APPLICATION PACKAGES, *S-1-5-32-545 = Builtin Users
     RunHiddenProcess(L"icacls \"" + installDir +
         L"\" /grant \"*S-1-5-19:(OI)(CI)RX\" /grant \"*S-1-15-2-1:(OI)(CI)RX\" /grant \"*S-1-5-32-545:(OI)(CI)RX\" /T /Q");
@@ -1127,6 +1140,7 @@ static int PerformElevatedDriverRegistration() {
         DWORD err = GetLastError();
         MessageBoxW(nullptr, (L"DLL yüklenemedi (Hata: " + std::to_wstring(err) + L").").c_str(),
                     L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        MFShutdown(); CoUninitialize();
         return 3;
     }
     typedef HRESULT(STDAPICALLTYPE* DllRegFn)();
@@ -1137,16 +1151,53 @@ static int PerformElevatedDriverRegistration() {
     if (FAILED(hr)) {
         MessageBoxW(nullptr, L"DllRegisterServer başarısız oldu (Yönetici yetkisi gerekli).",
                     L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        MFShutdown(); CoUninitialize();
         return 4;
     }
 
+    // Install persistent System + AllUsers camera (visible in Opera, Edge, Chrome, Google Meet, UWP, Discord, Zoom!)
+    std::wstring err;
+    if (!SystemCameraHost::InstallSystemWideCamera(friendlyName, &err)) {
+        MessageBoxW(nullptr, err.c_str(), L"PhoneCamPro — Kamera Kayıt Hatası", MB_ICONERROR);
+        MFShutdown(); CoUninitialize();
+        return 5;
+    }
+
+    MFShutdown();
+    CoUninitialize();
+    return 0;
+}
+
+static int PerformElevatedDriverUnregistration() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    MFStartup(MF_VERSION);
+    SystemCameraHost::RemoveSystemWideCamera();
+    MFShutdown();
+    CoUninitialize();
     return 0;
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if (lpCmdLine && wcsstr(lpCmdLine, L"--register-driver") != nullptr) {
-        return PerformElevatedDriverRegistration();
+    if (lpCmdLine) {
+        if (wcsstr(lpCmdLine, L"--unregister-driver") != nullptr) {
+            return PerformElevatedDriverUnregistration();
+        }
+        if (wcsstr(lpCmdLine, L"--register-driver") != nullptr) {
+            std::wstring camName = L"HD Pro USB Camera";
+            int argc = 0;
+            LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+            if (argv) {
+                for (int i = 1; i + 1 < argc; ++i) {
+                    if (wcscmp(argv[i], L"--register-driver") == 0 && wcslen(argv[i + 1]) > 0) {
+                        camName = argv[i + 1];
+                        break;
+                    }
+                }
+                LocalFree(argv);
+            }
+            return PerformElevatedDriverRegistration(camName);
+        }
     }
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);

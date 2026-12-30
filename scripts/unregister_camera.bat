@@ -7,6 +7,10 @@ if errorlevel 1 (
     exit /b 0
 )
 
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+if exist "%ROOT%\build\PhoneCamPro.exe" "%ROOT%\build\PhoneCamPro.exe" --unregister-driver
+if exist "%ROOT%\PhoneCamPro.exe" "%ROOT%\PhoneCamPro.exe" --unregister-driver
+
 set "INSTALL_DIR=%ProgramFiles%\PhoneCamPro"
 set "DST_DLL=%INSTALL_DIR%\PhoneCamSource.dll"
 

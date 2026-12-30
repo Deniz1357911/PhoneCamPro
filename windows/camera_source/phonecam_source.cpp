@@ -5,8 +5,8 @@
 
 namespace phonecam {
 
-// Supported capture modes exposed to Windows Camera / Discord / Chrome / OBS / Zoom
-// Includes both Landscape (16:9) and Portrait (9:16) modes
+// Supported capture modes exposed to Windows Camera / Google Meet / Discord / Chrome / OBS / Zoom
+// Includes Landscape (16:9), standard WebRTC (640x480 / 640x360), and Portrait (9:16) modes
 static constexpr VideoFormatSpec kSupportedFormats[] = {
     { 1920, 1080, 120, 1 },
     { 1920, 1080,  60, 1 },
@@ -14,6 +14,8 @@ static constexpr VideoFormatSpec kSupportedFormats[] = {
     { 3840, 2160,  30, 1 },
     { 1280,  720,  60, 1 },
     { 1280,  720,  30, 1 },
+    {  640,  480,  30, 1 },
+    {  640,  360,  30, 1 },
     { 1080, 1920, 120, 1 },
     { 1080, 1920,  60, 1 },
     { 1080, 1920,  30, 1 },
