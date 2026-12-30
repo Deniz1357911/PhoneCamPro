@@ -13,7 +13,7 @@ if errorlevel 1 (
     exit /b 0
 )
 
-set "ROOT=%~dp0.."
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set "SRC_DLL=%ROOT%\build\PhoneCamSource.dll"
 if not exist "%SRC_DLL%" set "SRC_DLL=%ROOT%\PhoneCamSource.dll"
 set "INSTALL_DIR=%ProgramFiles%\PhoneCamPro"
@@ -40,12 +40,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/4] Windows FrameServer (LocalService + AppContainer) okuma izinleri veriliyor...
-icacls "%INSTALL_DIR%" /grant "*S-1-5-19:(OI)(CI)RX" /grant "*S-1-15-2-1:(OI)(CI)RX" /grant "Users:(OI)(CI)RX" /T /Q >nul
+echo [2/4] Windows FrameServer (LocalService + AppContainer + Users) okuma izinleri veriliyor...
+icacls "%INSTALL_DIR%" /grant "*S-1-5-19:(OI)(CI)RX" /grant "*S-1-15-2-1:(OI)(CI)RX" /grant "*S-1-5-32-545:(OI)(CI)RX" /T /Q >nul
 
 echo [3/4] Paylasilan bellek dizini hazirlaniyor: "%SHM_DIR%"
 if not exist "%SHM_DIR%" mkdir "%SHM_DIR%"
-icacls "%SHM_DIR%" /grant "Users:(OI)(CI)M" /grant "*S-1-5-19:(OI)(CI)RX" /grant "*S-1-15-2-1:(OI)(CI)RX" /T /Q >nul
+icacls "%SHM_DIR%" /grant "*S-1-5-32-545:(OI)(CI)M" /grant "*S-1-5-19:(OI)(CI)RX" /grant "*S-1-15-2-1:(OI)(CI)RX" /T /Q >nul
 
 echo [4/4] COM Kamera Kaynagi kaydediliyor (regsvr32)...
 regsvr32 /s "%DST_DLL%"

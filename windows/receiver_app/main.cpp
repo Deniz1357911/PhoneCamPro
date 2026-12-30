@@ -617,31 +617,46 @@ private:
     }
 
     void RunRegisterScript() {
+        // Stop local camera first so DLL isn't locked if upgrading
+        bool wasRunning = m_camHost.IsRunning();
+        if (wasRunning) m_camHost.Stop();
+
         wchar_t exePath[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-        std::wstring dir(exePath);
-        size_t pos = dir.find_last_of(L"\\/");
-        if (pos != std::wstring::npos) dir = dir.substr(0, pos);
 
-        // Locate scripts\register_camera.bat relative to build output or root
-        std::wstring candidates[] = {
-            dir + L"\\scripts\\register_camera.bat",
-            dir + L"\\..\\scripts\\register_camera.bat",
-            dir + L"\\..\\..\\scripts\\register_camera.bat"
-        };
-        std::wstring scriptPath;
-        for (const auto& c : candidates) {
-            if (GetFileAttributesW(c.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                scriptPath = c;
-                break;
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask  = SEE_MASK_NOCLOSEPROCESS;
+        sei.hwnd   = m_hwnd;
+        sei.lpVerb = L"runas";
+        sei.lpFile = exePath;
+        sei.lpParameters = L"--register-driver";
+        sei.nShow  = SW_HIDE;
+
+        if (!ShellExecuteExW(&sei)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_CANCELLED) {
+                SetStatusText(L"Yönetici izni iptal edildi. Sürücü kaydedilmedi.");
+            } else {
+                SetStatusText(L"Yönetici izni başlatılamadı (Hata: " + std::to_wstring(err) + L").");
             }
-        }
-        if (scriptPath.empty()) {
-            MessageBoxW(m_hwnd, L"scripts\\register_camera.bat bulunamadı.", L"Hata", MB_ICONERROR);
             return;
         }
-        ShellExecuteW(m_hwnd, L"runas", scriptPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        SetStatusText(L"Kayıt betiği yönetici olarak başlatıldı. Tamamlandıktan sonra 'Kamerayı Başlat'a tıklayın.");
+
+        SetStatusText(L"Sistem kamerası kaydediliyor...");
+        if (sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 15000);
+            DWORD exitCode = 1;
+            GetExitCodeProcess(sei.hProcess, &exitCode);
+            CloseHandle(sei.hProcess);
+
+            if (exitCode == 0 && SystemCameraHost::IsSourceDllRegistered()) {
+                SetStatusText(L"Sistem kamerası başarıyla kaydedildi! Kamera başlatılıyor...");
+                ToggleCamera();
+                return;
+            }
+        }
+        SetStatusText(L"Sürücü kaydı tamamlanamadı. Lütfen diğer kamera uygulamalarını kapatıp tekrar deneyin.");
     }
 
     StreamConfigPayload BuildSelectedConfig() {
@@ -1051,8 +1066,88 @@ private:
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+static void RunHiddenProcess(const std::wstring& cmdLine) {
+    std::vector<wchar_t> buf(cmdLine.begin(), cmdLine.end());
+    buf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 10000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+static int PerformElevatedDriverRegistration() {
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring dir(exePath);
+    size_t pos = dir.find_last_of(L"\\/");
+    if (pos != std::wstring::npos) dir = dir.substr(0, pos);
+
+    std::wstring srcDll = dir + L"\\PhoneCamSource.dll";
+    if (GetFileAttributesW(srcDll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        srcDll = dir + L"\\..\\build\\PhoneCamSource.dll";
+    }
+    if (GetFileAttributesW(srcDll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(nullptr, L"PhoneCamSource.dll bulunamadı!", L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        return 1;
+    }
+
+    wchar_t progFiles[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"ProgramFiles", progFiles, MAX_PATH) == 0) {
+        wcscpy_s(progFiles, L"C:\\Program Files");
+    }
+    std::wstring installDir = std::wstring(progFiles) + L"\\PhoneCamPro";
+    std::wstring dstDll = installDir + L"\\PhoneCamSource.dll";
+    CreateDirectoryW(installDir.c_str(), nullptr);
+    CreateDirectoryW(kShmDirPath, nullptr);
+
+    if (!CopyFileW(srcDll.c_str(), dstDll.c_str(), FALSE)) {
+        DWORD err = GetLastError();
+        std::wstring msg = L"PhoneCamSource.dll kopyalanamadı (Hata: " + std::to_wstring(err) +
+                           L"). Kamera başka bir uygulama tarafından kullanılıyorsa kapatıp tekrar deneyin.";
+        MessageBoxW(nullptr, msg.c_str(), L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        return 2;
+    }
+
+    // Grant permissions using language-independent Windows SIDs (works on Turkish/English/all Windows locales):
+    // *S-1-5-19 = LOCAL SERVICE (FrameServer), *S-1-15-2-1 = ALL APPLICATION PACKAGES, *S-1-5-32-545 = Builtin Users
+    RunHiddenProcess(L"icacls \"" + installDir +
+        L"\" /grant \"*S-1-5-19:(OI)(CI)RX\" /grant \"*S-1-15-2-1:(OI)(CI)RX\" /grant \"*S-1-5-32-545:(OI)(CI)RX\" /T /Q");
+    RunHiddenProcess(L"icacls \"" + std::wstring(kShmDirPath) +
+        L"\" /grant \"*S-1-5-32-545:(OI)(CI)M\" /grant \"*S-1-5-19:(OI)(CI)RX\" /grant \"*S-1-15-2-1:(OI)(CI)RX\" /T /Q");
+
+    // Register COM DLL directly in-process
+    HMODULE hMod = LoadLibraryW(dstDll.c_str());
+    if (!hMod) {
+        DWORD err = GetLastError();
+        MessageBoxW(nullptr, (L"DLL yüklenemedi (Hata: " + std::to_wstring(err) + L").").c_str(),
+                    L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        return 3;
+    }
+    typedef HRESULT(STDAPICALLTYPE* DllRegFn)();
+    auto fn = reinterpret_cast<DllRegFn>(GetProcAddress(hMod, "DllRegisterServer"));
+    HRESULT hr = fn ? fn() : E_FAIL;
+    FreeLibrary(hMod);
+
+    if (FAILED(hr)) {
+        MessageBoxW(nullptr, L"DllRegisterServer başarısız oldu (Yönetici yetkisi gerekli).",
+                    L"PhoneCamPro — Kayıt Hatası", MB_ICONERROR);
+        return 4;
+    }
+
+    return 0;
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--register-driver") != nullptr) {
+        return PerformElevatedDriverRegistration();
+    }
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
 
